@@ -23,6 +23,7 @@ namespace BlenderCompass
         public SD.Rectangle Prev;
         public SD.Rectangle Next;
         public SD.Rectangle Home;
+        public SD.Rectangle SaveCp;
         public SD.Rectangle Plane;
         public SD.Rectangle Proj;
         public SD.Rectangle ViewCp;
@@ -138,6 +139,32 @@ namespace BlenderCompass
                 && (p1.YAxis * p2.YAxis) > 0.9999;
         }
 
+        private static bool IsCardinalAxis(RG.Vector3d v)
+        {
+            return Math.Abs(v * RG.Vector3d.XAxis) > 0.9999
+                || Math.Abs(v * RG.Vector3d.YAxis) > 0.9999
+                || Math.Abs(v * RG.Vector3d.ZAxis) > 0.9999;
+        }
+
+        public static bool IsWorldStandardPlane(RG.Plane plane, double tol = 1e-4)
+        {
+            return plane.IsValid
+                && plane.Origin.DistanceTo(RG.Point3d.Origin) < tol
+                && IsCardinalAxis(plane.XAxis)
+                && IsCardinalAxis(plane.YAxis);
+        }
+
+        public void ActivateCPlaneMode(RhinoViewport viewport)
+        {
+            if (viewport == null)
+                return;
+
+            RG.Plane curCp = viewport.ConstructionPlane();
+            UseCPlane = true;
+            SavedCPlanes[viewport.Id] = curCp;
+            SyncCPlaneHistory(viewport);
+        }
+
         public (double Cx, double Cy) GetCenter(RhinoViewport viewport)
         {
             int w = viewport.Size.Width;
@@ -175,6 +202,13 @@ namespace BlenderCompass
                     hist.RemoveAt(0);
 
                 CpIndex[vpId] = hist.Count - 1;
+
+                // Automatically enter CPlane mode when an external action (e.g. AutoCPlane or panel) sets a non-world CPlane.
+                if (!UseCPlane && !IsWorldStandardPlane(curCp))
+                {
+                    UseCPlane = true;
+                    SavedCPlanes[vpId] = curCp;
+                }
             }
         }
 
@@ -205,8 +239,10 @@ namespace BlenderCompass
             SD.Rectangle rectNext = new SD.Rectangle((int)(cx + Radius - 6.0), topY, iconSize, iconSize);
 
             // Bottom left of compass: Home (World Perspective view)
+            // Bottom right of compass: Save current CPlane (left-click) / NamedCPlane panel (right-click)
             int homeY = (int)(cy + Radius - 6.0);
             SD.Rectangle rectHome = new SD.Rectangle(rectPrev.X, homeY, iconSize, iconSize);
+            SD.Rectangle rectSaveCp = new SD.Rectangle(rectNext.X, homeY, iconSize, iconSize);
 
             // Row 1: CPlane/World toggle and Perspective/Parallel toggle
             int btnY1 = (int)(cy + Radius + 18.0);
@@ -238,6 +274,7 @@ namespace BlenderCompass
                 Prev = rectPrev,
                 Next = rectNext,
                 Home = rectHome,
+                SaveCp = rectSaveCp,
                 Plane = rectPlane,
                 Proj = rectProj,
                 ViewCp = rectViewCp,
@@ -400,6 +437,40 @@ namespace BlenderCompass
             display.Draw2dLine(wallBotRight, wallTopRight, iconCol, 1.5f);
         }
 
+        private static void DrawSaveIcon(DisplayPipeline display, SD.Rectangle rect, bool isHover)
+        {
+            SD.Color fillCol = isHover ? SD.Color.FromArgb(170, 65, 65, 70) : SD.Color.FromArgb(110, 35, 35, 38);
+            SD.Color strokeCol = isHover ? SD.Color.White : SD.Color.FromArgb(190, 180, 200, 220);
+            SD.Color iconCol = isHover ? SD.Color.White : SD.Color.FromArgb(220, 220, 230, 240);
+
+            display.Draw2dRectangle(rect, strokeCol, 1, fillCol);
+
+            int mx = rect.X + rect.Width / 2;
+            int my = rect.Y + rect.Height / 2;
+
+            // Floppy disk outer outline with beveled top-right corner
+            SD.Point tl = new SD.Point(mx - 5, my - 5);
+            SD.Point trBevel = new SD.Point(mx + 3, my - 5);
+            SD.Point rtBevel = new SD.Point(mx + 5, my - 3);
+            SD.Point br = new SD.Point(mx + 5, my + 5);
+            SD.Point bl = new SD.Point(mx - 5, my + 5);
+            display.Draw2dLine(tl, trBevel, iconCol, 1.5f);
+            display.Draw2dLine(trBevel, rtBevel, iconCol, 1.5f);
+            display.Draw2dLine(rtBevel, br, iconCol, 1.5f);
+            display.Draw2dLine(br, bl, iconCol, 1.5f);
+            display.Draw2dLine(bl, tl, iconCol, 1.5f);
+
+            // Top shutter notch
+            display.Draw2dLine(new SD.Point(mx - 3, my - 5), new SD.Point(mx - 3, my - 1), iconCol, 1.2f);
+            display.Draw2dLine(new SD.Point(mx - 3, my - 1), new SD.Point(mx + 2, my - 1), iconCol, 1.2f);
+            display.Draw2dLine(new SD.Point(mx + 2, my - 1), new SD.Point(mx + 2, my - 5), iconCol, 1.2f);
+
+            // Bottom label box
+            display.Draw2dLine(new SD.Point(mx - 3, my + 5), new SD.Point(mx - 3, my + 1), iconCol, 1.2f);
+            display.Draw2dLine(new SD.Point(mx - 3, my + 1), new SD.Point(mx + 3, my + 1), iconCol, 1.2f);
+            display.Draw2dLine(new SD.Point(mx + 3, my + 1), new SD.Point(mx + 3, my + 5), iconCol, 1.2f);
+        }
+
         protected override void DrawForeground(DrawEventArgs e)
         {
             try
@@ -443,12 +514,13 @@ namespace BlenderCompass
                     }
                 }
 
-                // 3. Top CPlane history navigation arrows and bottom-left Home icon
+                // 3. Top CPlane history navigation arrows, bottom-left Home icon, and bottom-right Save CPlane icon
                 CompassButtonRects rects = GetButtonRects(e.Viewport);
                 (bool canPrev, bool canNext) = GetHistoryState(e.Viewport);
                 DrawArrowIcon(e.Display, rects.Prev, "prev", canPrev, HoverBtn == "prev_cp");
                 DrawArrowIcon(e.Display, rects.Next, "next", canNext, HoverBtn == "next_cp");
                 DrawHomeIcon(e.Display, rects.Home, HoverBtn == "home_view");
+                DrawSaveIcon(e.Display, rects.SaveCp, HoverBtn == "save_cp");
 
                 // 4. Bottom control buttons
                 string planeText = UseCPlane ? "CPlane" : "World";

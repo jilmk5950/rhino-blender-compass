@@ -48,6 +48,8 @@ namespace BlenderCompass
                 return (false, null, canNext ? "next_cp" : null);
             if (rects.Home.Contains(pt.X, pt.Y))
                 return (false, null, "home_view");
+            if (rects.SaveCp.Contains(pt.X, pt.Y))
+                return (false, null, "save_cp");
             if (rects.Plane.Contains(pt.X, pt.Y))
                 return (false, null, "plane");
             if (rects.Proj.Contains(pt.X, pt.Y))
@@ -92,10 +94,10 @@ namespace BlenderCompass
 
             (bool inCompass, _, string btn) = HitTest(e.View, e.ViewportPoint);
 
-            // Right-click is only intercepted on flip_view and scale_view; preserve native Rhino right-click elsewhere.
+            // Right-click is only intercepted on flip_view, scale_view, and save_cp; preserve native Rhino right-click elsewhere.
             if (e.MouseButton == MouseButton.Right)
             {
-                if (btn == "flip_view" || btn == "scale_view")
+                if (btn == "flip_view" || btn == "scale_view" || btn == "save_cp")
                 {
                     _pressedBtn = btn;
                     _pressedMouseBtn = e.MouseButton;
@@ -286,6 +288,12 @@ namespace BlenderCompass
                         case "home_view":
                             ResetToHomeView(vp);
                             break;
+                        case "save_cp":
+                            if (mouseBtn == MouseButton.Right)
+                                RhinoApp.RunScript("_NamedCPlane", false);
+                            else
+                                SaveCurrentCPlane(e.View.Document ?? RhinoDoc.ActiveDoc, vp);
+                            break;
                         case "plane":
                             ToggleCPlaneWorld(vp);
                             break;
@@ -392,6 +400,26 @@ namespace BlenderCompass
             vp.SetConstructionPlane(RG.Plane.WorldXY);
             _conduit.UseCPlane = false;
             RhinoApp.RunScript("'_SetView _World _Perspective", false);
+        }
+
+        private static void SaveCurrentCPlane(RhinoDoc doc, RhinoViewport vp)
+        {
+            if (doc == null || vp == null)
+                return;
+
+            int index = 1;
+            string name;
+            do
+            {
+                name = $"CPlane {index:D2}";
+                index++;
+            } while (doc.NamedConstructionPlanes.Find(name) >= 0);
+
+            int addedIndex = doc.NamedConstructionPlanes.Add(name, vp.ConstructionPlane());
+            if (addedIndex >= 0)
+                RhinoApp.WriteLine($"已保存工作平面: {name}");
+            else
+                RhinoApp.WriteLine("保存工作平面失败。");
         }
 
         private void ApplyQuickViewScale(RhinoViewport vp)
